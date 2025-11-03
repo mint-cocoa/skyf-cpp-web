@@ -4,8 +4,81 @@
 #include <climits>
 #include <cstdint>
 #include <iostream>
+#include <sstream>
+#include <thread>
+#include <chrono>
 
 namespace sky {
+
+// Logging helper implementations
+void Solver::log(LogLevel level, const std::string &message) const {
+    if (logLevel_ >= level) {
+        std::cout << message;
+    }
+}
+
+void Solver::clearScreen() const {
+    // ANSI escape code to clear screen and move cursor to top
+    std::cout << "\033[2J\033[H" << std::flush;
+}
+
+void Solver::showVisualBoard(const std::string &action, int row, int col, int value) const {
+    if (!visualMode_) return;
+    
+    clearScreen();
+    
+    const int CONTENT_WIDTH = 38;  // Width inside the box (excluding "║ " and " ║")
+    
+    // Show action header
+    std::cout << "╔════════════════════════════════════════╗\n";
+    std::cout << "║  Skyscraper Solver - Visual Mode       ║\n";
+    std::cout << "╠════════════════════════════════════════╣\n";
+    
+    // Action line
+    std::string actionLine = "Action: " + action;
+    if (actionLine.length() > CONTENT_WIDTH) {
+        actionLine = actionLine.substr(0, CONTENT_WIDTH - 3) + "...";
+    }
+    std::cout << "║ " << actionLine;
+    for (size_t i = actionLine.length(); i < CONTENT_WIDTH; ++i) {
+        std::cout << " ";
+    }
+    std::cout << " ║\n";
+    
+    // Cell line
+    if (row >= 0 && col >= 0) {
+        std::ostringstream cellStream;
+        cellStream << "Cell: (" << (row + 1) << ", " << (col + 1) << ")";
+        if (value > 0) {
+            cellStream << " = " << value;
+        }
+        std::string cellLine = cellStream.str();
+        
+        std::cout << "║ " << cellLine;
+        for (size_t i = cellLine.length(); i < CONTENT_WIDTH; ++i) {
+            std::cout << " ";
+        }
+        std::cout << " ║\n";
+    }
+    
+    // Depth line
+    std::string depthLine = "Depth: " + std::to_string(backtrackDepth_);
+    std::cout << "║ " << depthLine;
+    for (size_t i = depthLine.length(); i < CONTENT_WIDTH; ++i) {
+        std::cout << " ";
+    }
+    std::cout << " ║\n";
+    
+    std::cout << "╚════════════════════════════════════════╝\n\n";
+    
+    // Show the puzzle board with highlighting
+    puzzle_.printVisual(std::cout);
+    
+    // Add a small delay for animation effect
+    if (animationDelayMs_ > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(animationDelayMs_));
+    }
+}
 
 bool Solver::solve() {
     if (!initialPropagate()) {
@@ -83,16 +156,20 @@ bool Solver::assignWithReason(int row, int col, int value, const std::string &re
         return false;
     }
     if (wasEmpty && cell.value == value && !cell.loggedValue) {
-        if (!reason.empty()) {
-            std::cout << "[deduce] (" << row + 1 << "," << col + 1 << ") <- " << value << " (" << reason << ")\n";
-        } else {
-            std::cout << "[deduce] (" << row + 1 << "," << col + 1 << ") <- " << value << "\n";
+        if (logLevel_ >= LogLevel::DEBUG) {
+            if (!reason.empty()) {
+                std::cout << "[deduce] (" << row + 1 << "," << col + 1 << ") <- " << value << " (" << reason << ")\n";
+            } else {
+                std::cout << "[deduce] (" << row + 1 << "," << col + 1 << ") <- " << value << "\n";
+            }
         }
-        std::string label = "deduce (" + std::to_string(row + 1) + "," + std::to_string(col + 1) + ") = " + std::to_string(value);
-        if (!reason.empty()) {
-            label += " - " + reason;
+        if (logLevel_ >= LogLevel::VERBOSE) {
+            std::string label = "deduce (" + std::to_string(row + 1) + "," + std::to_string(col + 1) + ") = " + std::to_string(value);
+            if (!reason.empty()) {
+                label += " - " + reason;
+            }
+            logBoard(label);
         }
-        logBoard(label);
     }
     if (cell.value == value) {
         cell.loggedValue = true;
@@ -106,8 +183,10 @@ bool Solver::setValue(int row, int col, int value) {
         return cell.value == value;
     }
     if (!cell.domain[value]) {
-        std::cout << "[REJECT] cell (" << row + 1 << ", " << col + 1 << ") value=" << value 
-                  << " not_in_domain\n";
+        if (logLevel_ >= LogLevel::ERROR) {
+            std::cout << "[REJECT] cell (" << row + 1 << ", " << col + 1 << ") value=" << value 
+                      << " not_in_domain\n";
+        }
         return false;
     }
     bool shouldLog = (cell.value == 0);
@@ -122,7 +201,7 @@ bool Solver::setValue(int row, int col, int value) {
         }
     }
     
-    if (shouldLog && !removedValues.empty()) {
+    if (shouldLog && !removedValues.empty() && logLevel_ >= LogLevel::VERBOSE) {
         std::cout << "[DOMAIN_REDUCE] cell (" << row + 1 << ", " << col + 1 << ") removed=[";
         for (size_t i = 0; i < removedValues.size(); ++i) {
             if (i > 0) std::cout << ",";
@@ -135,28 +214,42 @@ bool Solver::setValue(int row, int col, int value) {
     cell.domainSize = 1;
     cell.value = value;
     
-    if (shouldLog) {
+    // Show visual update
+    if (visualMode_) {
+        std::string action = "SET cell (" + std::to_string(row + 1) + ", " + std::to_string(col + 1) + ") = " + std::to_string(value);
+        showVisualBoard(action, row, col, value);
+    }
+    
+    if (shouldLog && logLevel_ >= LogLevel::INFO) {
         std::cout << "[SET] cell (" << row + 1 << ", " << col + 1 << ") = " << value << "\n";
     }
     
     if (!propagateRow(row, col, value)) {
-        std::cout << "[CONFLICT] Row propagation failed for (" << row + 1 << ", " << col + 1 << ")\n";
+        if (logLevel_ >= LogLevel::ERROR) {
+            std::cout << "[CONFLICT] Row propagation failed for (" << row + 1 << ", " << col + 1 << ")\n";
+        }
         return false;
     }
     if (!propagateCol(col, row, value)) {
-        std::cout << "[CONFLICT] Column propagation failed for (" << row + 1 << ", " << col + 1 << ")\n";
+        if (logLevel_ >= LogLevel::ERROR) {
+            std::cout << "[CONFLICT] Column propagation failed for (" << row + 1 << ", " << col + 1 << ")\n";
+        }
         return false;
     }
     if (!propagateLine(row, true)) {
-        std::cout << "[CONFLICT] Row constraint check failed for row " << row + 1 << "\n";
+        if (logLevel_ >= LogLevel::ERROR) {
+            std::cout << "[CONFLICT] Row constraint check failed for row " << row + 1 << "\n";
+        }
         return false;
     }
     if (!propagateLine(col, false)) {
-        std::cout << "[CONFLICT] Column constraint check failed for col " << col + 1 << "\n";
+        if (logLevel_ >= LogLevel::ERROR) {
+            std::cout << "[CONFLICT] Column constraint check failed for col " << col + 1 << "\n";
+        }
         return false;
     }
     
-    if (shouldLog) {
+    if (shouldLog && logLevel_ >= LogLevel::VERBOSE) {
         std::string label = "SET (" + std::to_string(row + 1) + "," + std::to_string(col + 1) + ")";
         logBoard(label);
     }
@@ -196,19 +289,25 @@ bool Solver::removeFromDomain(int row, int col, int value) {
     }
     cell.domain[value] = false;
     --cell.domainSize;
-    std::cout << "[REMOVE] cell (" << row + 1 << ", " << col + 1 << ") removed value " << value 
-              << " (domain size: " << cell.domainSize << ")\n";
+    if (logLevel_ >= LogLevel::VERBOSE) {
+        std::cout << "[REMOVE] cell (" << row + 1 << ", " << col + 1 << ") removed value " << value 
+                  << " (domain size: " << cell.domainSize << ")\n";
+    }
     return checkDomainAndPropagate(row, col);
 }
 
 bool Solver::checkDomainAndPropagate(int row, int col) {
     Cell &cell = puzzle_.grid()[row][col];
     if (cell.domainSize < 0) {
-        std::cout << "[ERROR] cell (" << row + 1 << ", " << col + 1 << ") negative domain size\n";
+        if (logLevel_ >= LogLevel::ERROR) {
+            std::cout << "[ERROR] cell (" << row + 1 << ", " << col + 1 << ") negative domain size\n";
+        }
         return false;
     }
     if (cell.domainSize == 0) {
-        std::cout << "[EMPTY_DOMAIN] cell (" << row + 1 << ", " << col + 1 << ") has no valid values\n";
+        if (logLevel_ >= LogLevel::ERROR) {
+            std::cout << "[EMPTY_DOMAIN] cell (" << row + 1 << ", " << col + 1 << ") has no valid values\n";
+        }
         return false;
     }
     if (cell.domainSize == 1 && cell.value == 0) {
@@ -220,11 +319,15 @@ bool Solver::checkDomainAndPropagate(int row, int col) {
             }
         }
         if (chosen == 0) {
-            std::cout << "[ERROR] cell (" << row + 1 << ", " << col + 1 << ") domain size=1 but no value found\n";
+            if (logLevel_ >= LogLevel::ERROR) {
+                std::cout << "[ERROR] cell (" << row + 1 << ", " << col + 1 << ") domain size=1 but no value found\n";
+            }
             return false;
         }
-        std::cout << "[FORCED] cell (" << row + 1 << ", " << col + 1 << ") must be " << chosen 
-                  << " (only option)\n";
+        if (logLevel_ >= LogLevel::DEBUG) {
+            std::cout << "[FORCED] cell (" << row + 1 << ", " << col + 1 << ") must be " << chosen 
+                      << " (only option)\n";
+        }
         if (!assignWithReason(row, col, chosen, "domain collapse")) {
             return false;
         }
@@ -476,21 +579,27 @@ bool Solver::checkVisibility(const std::vector<Cell> &line, int clue, bool forwa
 }
 
 void Solver::logBoard(const std::string &tag) const {
-    std::cout << "[board] " << (tag.empty() ? "state" : tag) << "\n";
-    puzzle_.printVisual(std::cout);
-    std::cout << "\n";
+    if (logLevel_ >= LogLevel::VERBOSE) {
+        std::cout << "[board] " << (tag.empty() ? "state" : tag) << "\n";
+        puzzle_.printVisual(std::cout);
+        std::cout << "\n";
+    }
 }
 
 bool Solver::backtrack() {
     Position pos;
     findMRVCell(pos);
     if (pos.row == -1) {
-        std::cout << "[COMPLETE] All cells filled successfully!\n";
+        if (logLevel_ >= LogLevel::INFO) {
+            std::cout << "[COMPLETE] All cells filled successfully!\n";
+        }
         return true;
     }
     const Cell &cell = puzzle_.grid()[pos.row][pos.col];
     if (cell.domainSize == 0) {
-        std::cout << "[PRUNED] depth=" << backtrackDepth_ << " cell (" << pos.row + 1 << ", " << pos.col + 1 << ") domain empty\n";
+        if (logLevel_ >= LogLevel::DEBUG) {
+            std::cout << "[PRUNED] depth=" << backtrackDepth_ << " cell (" << pos.row + 1 << ", " << pos.col + 1 << ") domain empty\n";
+        }
         return false;
     }
     
@@ -502,13 +611,15 @@ bool Solver::backtrack() {
         }
     }
     
-    std::cout << "[DEPTH] level=" << backtrackDepth_ << " cell=(" << pos.row + 1 << ", " << pos.col + 1 
-              << ") domain_size=" << cell.domainSize << " options=[";
-    for (size_t i = 0; i < availableValues.size(); ++i) {
-        if (i > 0) std::cout << ",";
-        std::cout << availableValues[i];
+    if (logLevel_ >= LogLevel::DEBUG) {
+        std::cout << "[DEPTH] level=" << backtrackDepth_ << " cell=(" << pos.row + 1 << ", " << pos.col + 1 
+                  << ") domain_size=" << cell.domainSize << " options=[";
+        for (size_t i = 0; i < availableValues.size(); ++i) {
+            if (i > 0) std::cout << ",";
+            std::cout << availableValues[i];
+        }
+        std::cout << "]\n";
     }
-    std::cout << "]\n";
     
     backtrackDepth_++;
     
@@ -519,29 +630,61 @@ bool Solver::backtrack() {
             continue;
         }
         tryCount++;
-        std::cout << "[TRY] depth=" << backtrackDepth_ - 1 << " cell=(" << pos.row + 1 << ", " << pos.col + 1 
-                  << ") value=" << val << " attempt=" << tryCount << "/" << cell.domainSize << "\n";
+        if (logLevel_ >= LogLevel::DEBUG) {
+            std::cout << "[TRY] depth=" << backtrackDepth_ - 1 << " cell=(" << pos.row + 1 << ", " << pos.col + 1 
+                      << ") value=" << val << " attempt=" << tryCount << "/" << cell.domainSize << "\n";
+        }
         
         Puzzle snapshot = puzzle_;
         Solver branch(snapshot);
         branch.backtrackDepth_ = backtrackDepth_;
+        branch.logLevel_ = logLevel_;  // Propagate log level to branch
+        branch.visualMode_ = visualMode_;  // Propagate visual mode to branch
+        branch.animationDelayMs_ = animationDelayMs_;  // Propagate animation delay
+        
+        // Show visual update for trying value
+        if (visualMode_) {
+            std::string action = "TRY [" + std::to_string(tryCount) + "/" + std::to_string(cell.domainSize) + 
+                               "] depth=" + std::to_string(backtrackDepth_ - 1);
+            showVisualBoard(action, pos.row, pos.col, val);
+        }
         
         if (branch.setValue(pos.row, pos.col, val) && branch.backtrack()) {
             puzzle_ = std::move(snapshot);
             backtrackDepth_--;
-            std::cout << "[SUCCESS] depth=" << backtrackDepth_ << " cell=(" << pos.row + 1 << ", " << pos.col + 1 
-                      << ") value=" << val << " ✓\n";
+            
+            // Show visual update for success
+            if (visualMode_) {
+                std::string action = "SUCCESS depth=" + std::to_string(backtrackDepth_);
+                showVisualBoard(action, pos.row, pos.col, val);
+            }
+            
+            if (logLevel_ >= LogLevel::DEBUG) {
+                std::cout << "[SUCCESS] depth=" << backtrackDepth_ << " cell=(" << pos.row + 1 << ", " << pos.col + 1 
+                          << ") value=" << val << " ✓\n";
+            }
             return true;
         }
         
+        // Show visual update for backtrack
+        if (visualMode_) {
+            std::string action = "BACKTRACK depth=" + std::to_string(backtrackDepth_ - 1) + 
+                               " (remaining: " + std::to_string(cell.domainSize - tryCount) + ")";
+            showVisualBoard(action, pos.row, pos.col, 0);
+        }
+        
         // 백트래킹: 이 값은 실패했으므로 되돌아감
-        std::cout << "[BACKTRACK] depth=" << backtrackDepth_ - 1 << " cell=(" << pos.row + 1 << ", " << pos.col + 1 
-                  << ") value=" << val << " ✗ (remaining: " << (cell.domainSize - tryCount) << ")\n";
+        if (logLevel_ >= LogLevel::INFO) {
+            std::cout << "[BACKTRACK] depth=" << backtrackDepth_ - 1 << " cell=(" << pos.row + 1 << ", " << pos.col + 1 
+                      << ") value=" << val << " ✗ (remaining: " << (cell.domainSize - tryCount) << ")\n";
+        }
     }
     
     backtrackDepth_--;
-    std::cout << "[DEADEND] depth=" << backtrackDepth_ << " cell=(" << pos.row + 1 << ", " << pos.col + 1 
-              << ") all_" << tryCount << "_values_failed\n";
+    if (logLevel_ >= LogLevel::DEBUG) {
+        std::cout << "[DEADEND] depth=" << backtrackDepth_ << " cell=(" << pos.row + 1 << ", " << pos.col + 1 
+                  << ") all_" << tryCount << "_values_failed\n";
+    }
     return false;
 }
 
